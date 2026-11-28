@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVerifyRegistrationHandler } from "./handler";
 
 const verify=vi.fn();
@@ -10,6 +10,13 @@ const request=(body:unknown)=>new Request("http://localhost/api/auth/verify-regi
 
 describe("POST /api/auth/verify-registration", () => {
   beforeEach(()=>{verify.mockReset();rate.mockReset().mockResolvedValue(true);});
+  afterEach(()=>vi.unstubAllEnvs());
+  it("rejects draft verification in production",async()=>{
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await POST(request({token:"X".repeat(43)}))).status).toBe(503);
+    expect(verify).not.toHaveBeenCalled();
+    expect(rate).not.toHaveBeenCalled();
+  });
   it("confirms once without issuing a session until login",async()=>{
     verify.mockResolvedValue(true);
     const response=await POST(request({token:"X".repeat(43)}));

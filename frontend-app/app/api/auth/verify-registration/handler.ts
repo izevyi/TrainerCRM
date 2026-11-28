@@ -9,6 +9,10 @@ export function createVerifyRegistrationHandler(verify = verifyTrainerRegistrati
     if (!allowedRegistrationOrigin(request)) {
       return Response.json({ error:"INVALID_TOKEN" }, { status:400, headers:HEADERS });
     }
+    // Draft registration is never completed by a production build.
+    if (process.env.NODE_ENV === "production") {
+      return Response.json({ error:"REGISTRATION_UNAVAILABLE" }, { status:503, headers:HEADERS });
+    }
     let token: string;
     try {
       const body = await limitedJsonBody(request,512);

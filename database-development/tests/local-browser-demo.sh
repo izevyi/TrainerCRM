@@ -194,7 +194,13 @@ CREATE ROLE trainercrm_app
   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS;
 CREATE ROLE trainercrm_clients_function_owner
   NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+CREATE ROLE trainercrm_login_rate_owner
+  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+CREATE ROLE trainercrm_registration_owner
+  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
 GRANT trainercrm_clients_function_owner TO trainercrm_demo_operator;
+GRANT trainercrm_login_rate_owner TO trainercrm_demo_operator;
+GRANT trainercrm_registration_owner TO trainercrm_demo_operator;
 SQL
 # Create roles first, then create the randomized database through a quoted psql variable.
 "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$cluster_admin" \
@@ -210,7 +216,7 @@ SQL
 } | "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$cluster_admin" \
   --dbname=postgres -v ON_ERROR_STOP=1 -v database_name="$database_name" >/dev/null
 
-for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime}.sql; do
+for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime,012_trainer_appointments_runtime,013_trainer_workouts_runtime,014_trainer_login_rate_limit,015_trainer_client_weight_history,016_trainer_self_registration,017_trainer_registration_rate_quota,018_trainer_registration_legal,019_security_definer_search_path,020_trainer_password_rehash}.sql; do
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
 done
@@ -224,14 +230,18 @@ mapfile -t demo_ids <<<"$ids"
 [ "${#demo_ids[@]}" -eq 6 ] || fail "Could not generate demo identifiers."
 hashes="$(TRAINER_ONE_PASSWORD="$trainer_one_password" TRAINER_TWO_PASSWORD="$trainer_two_password" node <<'NODE'
 const { randomBytes, scrypt } = require("node:crypto");
-const hash = (password) => new Promise((resolve, reject) => {
+const hash = (password, N = 16384) => new Promise((resolve, reject) => {
   const salt = randomBytes(16);
-  scrypt(password, salt, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 }, (error, key) => {
+  scrypt(password, salt, 32, { N, r: 8, p: 1, maxmem: 160 * 1024 * 1024 }, (error, key) => {
     if (error) reject(error);
-    else resolve(`$scrypt$v=1$N=16384,r=8,p=1$${salt.toString("base64url")}$${key.toString("base64url")}`);
+    else resolve(`$scrypt$v=1$N=${N},r=8,p=1$${salt.toString("base64url")}$${key.toString("base64url")}`);
   });
 });
-Promise.all([hash(process.env.TRAINER_ONE_PASSWORD), hash(process.env.TRAINER_TWO_PASSWORD)])
+Promise.all([hash(process.env.TRAINER_ONE_PASSWORD), hash(
+      process.env.TRAINER_TWO_PASSWORD,
+      process.env.TRAINERCRM_DEMO_AUTH_HTTP_TEST === "1"
+        ? 131072 : 16384
+    )])
   .then((values) => process.stdout.write(values.join("\n")))
   .catch((error) => { throw error; });
 NODE
@@ -291,6 +301,17 @@ unset app_password
 (
   cd "$frontend_dir"
   export TRAINERCRM_DATABASE_URL="$database_url" NODE_ENV=development
+  export TRAINERCRM_LOGIN_RATE_SECRET="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+  export NEXT_TELEMETRY_DISABLED=1
+  if [ "${TRAINERCRM_DEMO_AUTH_HTTP_TEST:-0}" = 1 ]; then
+    export NODE_ENV=production
+    export TRAINERCRM_STRONG_PASSWORD_HASHES=1
+    exec setsid ./node_modules/.bin/next start --hostname 127.0.0.1 --port "$app_port"
+  fi
+
+  if [ "${TRAINERCRM_DEMO_WEBPACK:-0}" = 1 ]; then
+    exec setsid ./node_modules/.bin/next dev --webpack --hostname 127.0.0.1 --port "$app_port"
+  fi
   exec setsid npm run dev -- --hostname 127.0.0.1 --port "$app_port"
 ) >"$app_log" 2>&1 &
 app_pid=$!
@@ -307,6 +328,52 @@ for _ in $(seq 1 160); do
   sleep 0.25
 done
 [ "$ready" = yes ] || fail "Application readiness timed out; see $app_log"
+
+
+if [ "${TRAINERCRM_DEMO_AUTH_HTTP_TEST:-0}" = 1 ]; then
+
+  echo "===== INITIAL HASH PROFILES ====="
+
+  profiles() {
+    "$psql" -X -At \
+      --host="$socket_dir" \
+      --port="$pg_port" \
+      --username="$operator_role" \
+      --dbname="$database_name" \
+      -v ON_ERROR_STOP=1 <<'SQL'
+SELECT
+  count(*) FILTER (
+    WHERE password_hash LIKE '$scrypt$v=1$N=16384,%'
+  ),
+  count(*) FILTER (
+    WHERE password_hash LIKE '$scrypt$v=1$N=131072,%'
+  )
+FROM authn.trainer_password_credentials;
+SQL
+  }
+
+  before="$(profiles)"
+  [ "$before" = '1|1' ] ||
+    fail "Unexpected initial password profiles"
+
+  echo "PASS: one legacy and one strong hash"
+
+  HTTP_TEST_BASE_URL="$base_url" \
+  HTTP_TEST_PASSWORD_ONE="$trainer_one_password" \
+  HTTP_TEST_PASSWORD_TWO="$trainer_two_password" \
+    python3 "$script_dir/trainer-password-http-test.py"
+
+  echo "===== VERIFY REAL HTTP REHASH ====="
+
+  after="$(profiles)"
+  [ "$after" = '0|2' ] ||
+    fail "Legacy credential was not upgraded"
+
+  echo "PASS: both credentials now use strong scrypt"
+  echo "PASS: HTTP password integration completed"
+
+  exit 0
+fi
 
 # Authenticate both synthetic accounts without printing secrets or cookies.
 for trainer_number in one two; do

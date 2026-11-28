@@ -1,3 +1,4 @@
+import { validRegistrationLegal, type RegistrationLegal } from "../../../../lib/registration/legal-versions";
 import { normalizeEmailV1 } from "../../../../lib/auth/email-invitations";
 import { validRegistrationPassword } from "../../../../lib/registration/registration-token";
 import { limitedJsonBody, allowedRegistrationOrigin } from "../../../../lib/server/registration-http";
@@ -22,14 +23,18 @@ export function createRegisterHandler(
 ) {
   return async function POST(request: Request): Promise<Response> {
     if (!allowedRegistrationOrigin(request)) return invalid();
+    // Draft legal texts are intentionally not accepted in a production build.
+    if (process.env.NODE_ENV === "production") return unavailable();
     let email: string;
+    let legal: RegistrationLegal;
     let password: string;
     try {
       const body = await limitedJsonBody(request);
       if (!body || typeof body!=="object" || Array.isArray(body) ||
-          Object.keys(body).length!==2 || !("email" in body) || !("password" in body) ||
+          Object.keys(body).length!==3 || !("email" in body) || !("password" in body) || !("legal" in body) ||
           typeof body.email!=="string" || typeof body.password!=="string" ||
-          !validRegistrationPassword(body.password)) return invalid();
+          !validRegistrationPassword(body.password) || !validRegistrationLegal(body.legal)) return invalid();
+      legal = body.legal;
       email = normalizeEmailV1(body.email);
       password = body.password;
     } catch { return invalid(); }
@@ -42,7 +47,7 @@ export function createRegisterHandler(
           status:429, headers:{ ...HEADERS,"Retry-After":"60" },
         });
       }
-      const ticket = await begin(email,password);
+      const ticket = await begin(email,password,legal);
       if (ticket) await send(ticket.email,ticket.token);
       // Identical response for known accounts and pending/cooldown cases.
       return accepted();

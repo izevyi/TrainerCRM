@@ -1,10 +1,19 @@
 import { normalizeEmailV1 } from "../auth/email-invitations";
-import { verifyTrainerPassword } from "../auth/trainer-password";
+import {
+  hashTrainerPassword,
+  needsTrainerPasswordRehash,
+  strongTrainerPasswordHashesEnabled,
+  verifyTrainerLoginPassword,
+} from "../auth/trainer-password";
 import {
   digestTrainerSessionToken,
   generateTrainerSessionToken,
 } from "../auth/trainer-session-token";
-import { queryDatabase, type DatabaseQuery } from "./db";
+import {
+  queryDatabase,
+  type DatabaseQuery,
+  type DatabaseQueryResult,
+} from "./db";
 
 export const TRAINER_SESSION_COOKIE = "trainercrm_session";
 export const TRAINER_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
@@ -74,10 +83,28 @@ function mapSession(row: SessionRow): TrainerSession | null {
   };
 }
 
+function isRehashConflict(error: unknown): boolean {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "P0001" &&
+    "message" in error &&
+    error.message === "TRAINER_REHASH_CONFLICT";
+}
+
 export async function loginTrainer(
   email: string,
   password: string,
   query: DatabaseQuery = queryDatabase,
+): Promise<TrainerLoginResult> {
+  return loginTrainerAttempt(email, password, query, true);
+}
+
+async function loginTrainerAttempt(
+  email: string,
+  password: string,
+  query: DatabaseQuery,
+  retryRehashConflict: boolean,
 ): Promise<TrainerLoginResult> {
   let canonicalEmail: string;
   try {
@@ -94,6 +121,7 @@ export async function loginTrainer(
       [canonicalEmail],
     );
     if (resolved.rowCount !== 1 || resolved.rows.length !== 1) {
+      await verifyTrainerLoginPassword(password);
       throw new TrainerAuthError("INVALID_CREDENTIALS");
     }
     const trainer = resolved.rows[0];
@@ -102,15 +130,55 @@ export async function loginTrainer(
       !UUID.test(trainer.email_identity_id) ||
       !UUID.test(trainer.tenant_id) ||
       typeof trainer.password_hash !== "string" ||
-      !iso(trainer.password_changed_at) ||
-      !(await verifyTrainerPassword(password, trainer.password_hash))
-    ) throw new TrainerAuthError("INVALID_CREDENTIALS");
+      !iso(trainer.password_changed_at)
+    ) {
+      await verifyTrainerLoginPassword(password);
+      throw new TrainerAuthError("INVALID_CREDENTIALS");
+    }
+
+    if (!(await verifyTrainerLoginPassword(
+      password, trainer.password_hash
+    ))) {
+      throw new TrainerAuthError("INVALID_CREDENTIALS");
+    }
 
     const token = generateTrainerSessionToken();
-    const created = await query<SessionRow>(
-      "SELECT * FROM authn.create_trainer_session($1::uuid, $2::timestamptz, $3::bytea)",
-      [trainer.trainer_subject_id, trainer.password_changed_at, digestTrainerSessionToken(token)],
-    );
+    const digest = digestTrainerSessionToken(token);
+
+    let created: DatabaseQueryResult<SessionRow>;
+
+    if (
+      strongTrainerPasswordHashesEnabled() &&
+      needsTrainerPasswordRehash(trainer.password_hash)
+    ) {
+      const newHash = await hashTrainerPassword(password, "strong");
+
+      try {
+        created = await query<SessionRow>(
+          "SELECT * FROM authn.create_trainer_session_with_rehash($1::uuid, $2::timestamptz, $3::text, $4::text, $5::bytea)",
+          [
+            trainer.trainer_subject_id,
+            trainer.password_changed_at,
+            trainer.password_hash,
+            newHash,
+            digest,
+          ],
+        );
+      } catch (error) {
+        if (retryRehashConflict && isRehashConflict(error)) {
+          return await loginTrainerAttempt(
+            email, password, query, false,
+          );
+        }
+
+        throw error;
+      }
+    } else {
+      created = await query<SessionRow>(
+        "SELECT * FROM authn.create_trainer_session($1::uuid, $2::timestamptz, $3::bytea)",
+        [trainer.trainer_subject_id, trainer.password_changed_at, digest],
+      );
+    }
     const session = created.rowCount === 1 && created.rows.length === 1
       ? mapSession(created.rows[0])
       : null;

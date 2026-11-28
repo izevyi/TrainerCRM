@@ -64,3 +64,8 @@ select {
 .auth-spinner { width: 1.5rem; height: 1.5rem; border: 3px solid #ddd6fe; border-top-color: #7c3aed; border-radius: 999px; animation: auth-spin .8s linear infinite; }
 @keyframes auth-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .auth-spinner { animation-duration: 1.8s; } }
+
+.registration-legal { display: grid; gap: .8rem; font-size: .875rem; color: #3f3f46; }
+.registration-legal a { color: #6d28d9; text-decoration: underline; }
+.auth-form .registration-check { display: flex; align-items: flex-start; gap: .65rem; margin: 0; font-weight: 400; }
+.auth-form .registration-check input { width: 1.2rem; height: 1.2rem; min-height: 0; padding: 0; margin-top: .1rem; flex-shrink: 0; accent-color: #7c3aed; }

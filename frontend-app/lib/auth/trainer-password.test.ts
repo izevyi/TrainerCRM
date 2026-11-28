@@ -7,6 +7,7 @@ import {
   TRAINER_PASSWORD_SALT_BYTES,
   hashTrainerPassword,
   verifyTrainerPassword,
+  verifyTrainerLoginPassword,
 } from "./trainer-password";
 
 describe("trainer password hashing", () => {
@@ -81,5 +82,105 @@ describe("trainer password hashing", () => {
     expect(await verifyTrainerPassword("valid password", parts.join("$"))).toBe(
       false,
     );
+  });
+});
+
+describe("strong scrypt compatibility and resource limits", () => {
+  const strongHash =
+    "$scrypt$v=1$N=131072,r=8,p=1$AAECAwQFBgcICQoLDA0ODw$8lwah1tlKW3WvebaeL7iGP_iQYf0FKUz96nvBvV2Oyk";
+
+  it("verifies a known strong scrypt hash", async () => {
+    expect(await verifyTrainerPassword(
+      "compatibility-test-password",
+      strongHash,
+    )).toBe(true);
+
+    expect(await verifyTrainerPassword(
+      "incorrect-password",
+      strongHash,
+    )).toBe(false);
+  });
+
+  it("still generates legacy hashes during compatibility rollout", async () => {
+    const hash = await hashTrainerPassword("rollout-password");
+
+    expect(hash).toContain("$N=16384,r=8,p=1$");
+    expect(await verifyTrainerPassword(
+      "rollout-password",
+      hash,
+    )).toBe(true);
+  });
+
+  it("rejects unsupported parameter combinations", async () => {
+    for (const hash of [
+      strongHash.replace("N=131072", "N=65536"),
+      strongHash.replace("r=8", "r=16"),
+      strongHash.replace("p=1", "p=4"),
+    ]) {
+      expect(await verifyTrainerPassword(
+        "compatibility-test-password",
+        hash,
+      )).toBe(false);
+    }
+  });
+
+  it("shares the resource limit between hashing and verification", async () => {
+    const legacyHash = await hashTrainerPassword("test-password");
+
+    const first = hashTrainerPassword("first-password");
+    const second = verifyTrainerPassword("test-password", legacyHash);
+
+    const third = verifyTrainerPassword(
+      "compatibility-test-password",
+      strongHash,
+    );
+
+    await Promise.all([
+      expect(first).resolves.toContain("$scrypt$"),
+      expect(second).resolves.toBe(true),
+      expect(third).rejects.toThrow("PASSWORD_WORK_BUSY"),
+    ]);
+
+    expect(await verifyTrainerPassword(
+      "test-password",
+      legacyHash,
+    )).toBe(true);
+  });
+});
+
+describe("login password verification", () => {
+  const strongHash =
+    "$scrypt$v=1$N=131072,r=8,p=1$AAECAwQFBgcICQoLDA0ODw$8lwah1tlKW3WvebaeL7iGP_iQYf0FKUz96nvBvV2Oyk";
+
+  it("never authenticates an absent account", async () => {
+    expect(await verifyTrainerLoginPassword(
+      "test-password",
+    )).toBe(false);
+  });
+
+  it("never authenticates a malformed hash", async () => {
+    expect(await verifyTrainerLoginPassword(
+      "test-password", "invalid-hash",
+    )).toBe(false);
+  });
+
+  it("authenticates a legacy password", async () => {
+    const hash = await hashTrainerPassword("legacy-password");
+
+    expect(await verifyTrainerLoginPassword(
+      "legacy-password", hash,
+    )).toBe(true);
+  });
+
+  it("authenticates a strong password", async () => {
+    expect(await verifyTrainerLoginPassword(
+      "compatibility-test-password", strongHash,
+    )).toBe(true);
+  });
+
+  it("rejects an incorrect strong password", async () => {
+    expect(await verifyTrainerLoginPassword(
+      "incorrect-password", strongHash,
+    )).toBe(false);
   });
 });

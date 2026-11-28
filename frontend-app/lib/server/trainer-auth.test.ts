@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hashTrainerPassword } from "../auth/trainer-password";
 import { generateTrainerSessionToken } from "../auth/trainer-session-token";
@@ -119,4 +119,167 @@ describe("trainer authentication service", () => {
       "SELECT authn.revoke_trainer_session($1::bytea) AS revoked", [expect.any(Buffer)]);
     expect(JSON.stringify((query as unknown as ReturnType<typeof vi.fn>).mock.calls)).not.toContain(token);
   });
+});
+
+
+describe("optional password rehash", () => {
+  const strongHash =
+    "$scrypt$v=1$N=131072,r=8,p=1$AAECAwQFBgcICQoLDA0ODw$8lwah1tlKW3WvebaeL7iGP_iQYf0FKUz96nvBvV2Oyk";
+
+  const rehashQuery =
+    "SELECT * FROM authn.create_trainer_session_with_rehash($1::uuid, $2::timestamptz, $3::text, $4::text, $5::bytea)";
+
+  const normalQuery =
+    "SELECT * FROM authn.create_trainer_session($1::uuid, $2::timestamptz, $3::bytea)";
+
+  function credential(hash: string, timestamp = changedAt) {
+    return {
+      rowCount: 1,
+      rows: [{
+        trainer_subject_id: IDs.trainer,
+        email_identity_id: IDs.identity,
+        tenant_id: IDs.tenant,
+        password_hash: hash,
+        password_changed_at: timestamp,
+      }],
+    };
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps legacy credentials unchanged when disabled", async () => {
+    vi.stubEnv("TRAINERCRM_STRONG_PASSWORD_HASHES", "0");
+
+    const legacy = await hashTrainerPassword("test-password");
+
+    const query = vi.fn()
+      .mockResolvedValueOnce(credential(legacy))
+      .mockResolvedValueOnce({
+        rowCount: 1, rows: [sessionRow()],
+      }) as unknown as DatabaseQuery;
+
+    await loginTrainer("trainer@example.com", "test-password", query);
+
+    expect(query).toHaveBeenNthCalledWith(
+      2, normalQuery,
+      [IDs.trainer, changedAt, expect.any(Buffer)],
+    );
+  }, 15000);
+
+  it("atomically upgrades a legacy hash when enabled", async () => {
+    vi.stubEnv("TRAINERCRM_STRONG_PASSWORD_HASHES", "1");
+
+    const legacy = await hashTrainerPassword("test-password");
+
+    const query = vi.fn()
+      .mockResolvedValueOnce(credential(legacy))
+      .mockResolvedValueOnce({
+        rowCount: 1, rows: [sessionRow()],
+      }) as unknown as DatabaseQuery;
+
+    await loginTrainer("trainer@example.com", "test-password", query);
+
+    expect(query).toHaveBeenNthCalledWith(
+      2, rehashQuery,
+      [
+        IDs.trainer,
+        changedAt,
+        legacy,
+        expect.stringContaining("$N=131072,r=8,p=1$"),
+        expect.any(Buffer),
+      ],
+    );
+
+    const calls = (query as unknown as ReturnType<typeof vi.fn>).mock.calls;
+
+    const { verifyTrainerPassword } = await import("../auth/trainer-password");
+
+    expect(await verifyTrainerPassword(
+      "test-password", calls[1][1][3],
+    )).toBe(true);
+
+    expect(JSON.stringify(calls)).not.toContain("test-password");
+  }, 15000);
+
+  it("does not rewrite an already strong hash", async () => {
+    vi.stubEnv("TRAINERCRM_STRONG_PASSWORD_HASHES", "1");
+
+    const query = vi.fn()
+      .mockResolvedValueOnce(credential(strongHash))
+      .mockResolvedValueOnce({
+        rowCount: 1, rows: [sessionRow()],
+      }) as unknown as DatabaseQuery;
+
+    await loginTrainer(
+      "trainer@example.com",
+      "compatibility-test-password",
+      query,
+    );
+
+    expect(query).toHaveBeenNthCalledWith(
+      2, normalQuery,
+      [IDs.trainer, changedAt, expect.any(Buffer)],
+    );
+  }, 15000);
+
+  it("rechecks fresh credentials after a rehash conflict", async () => {
+    vi.stubEnv("TRAINERCRM_STRONG_PASSWORD_HASHES", "1");
+
+    const legacy = await hashTrainerPassword(
+      "compatibility-test-password",
+    );
+
+    const query = vi.fn()
+      .mockResolvedValueOnce(credential(legacy))
+      .mockRejectedValueOnce(Object.assign(
+        new Error("TRAINER_REHASH_CONFLICT"),
+        { code: "P0001" },
+      ))
+      .mockResolvedValueOnce(credential(strongHash))
+      .mockResolvedValueOnce({
+        rowCount: 1, rows: [sessionRow()],
+      }) as unknown as DatabaseQuery;
+
+    await expect(loginTrainer(
+      "trainer@example.com",
+      "compatibility-test-password",
+      query,
+    )).resolves.toMatchObject({
+      trainerId: IDs.trainer,
+    });
+
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query).toHaveBeenNthCalledWith(
+      3, resolvePasswordQuery, ["trainer@example.com"],
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      4, normalQuery,
+      [IDs.trainer, changedAt, expect.any(Buffer)],
+    );
+  }, 15000);
+
+  it("rejects an old password after a concurrent password change", async () => {
+    vi.stubEnv("TRAINERCRM_STRONG_PASSWORD_HASHES", "1");
+
+    const legacy = await hashTrainerPassword("old-password");
+
+    const query = vi.fn()
+      .mockResolvedValueOnce(credential(legacy))
+      .mockRejectedValueOnce(Object.assign(
+        new Error("TRAINER_REHASH_CONFLICT"),
+        { code: "P0001" },
+      ))
+      .mockResolvedValueOnce(credential(
+        strongHash,
+        "2026-11-02 07:00:00.123456+07",
+      )) as unknown as DatabaseQuery;
+
+    await expect(loginTrainer(
+      "trainer@example.com", "old-password", query,
+    )).rejects.toMatchObject({
+      code: "INVALID_CREDENTIALS",
+    });
+
+    expect(query).toHaveBeenCalledTimes(3);
+  }, 15000);
 });

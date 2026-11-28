@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LEGAL_VERSIONS } from "../../../../lib/registration/legal-versions";
 import { createRegisterHandler } from "./handler";
 
 const begin = vi.fn();
 const rate = vi.fn();
 const send = vi.fn();
 const POST = createRegisterHandler(begin, rate, send);
-function request(input: unknown) {
-  return new Request("http://localhost/api/auth/register", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(input) });
+const legal = { ...LEGAL_VERSIONS, agreementAccepted:true, consentAccepted:true };
+function request(input: Record<string, unknown>, withLegal = true) {
+  return new Request("http://localhost/api/auth/register", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(withLegal ? { legal, ...input } : input) });
 }
 
 describe("POST /api/auth/register", () => {
@@ -15,6 +17,21 @@ describe("POST /api/auth/register", () => {
     begin.mockReset(); rate.mockReset().mockResolvedValue(true); send.mockReset().mockResolvedValue(undefined);
   });
   afterEach(() => vi.unstubAllEnvs());
+  it("rejects draft registration in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await POST(request({email:"trainer@example.com",password:"abcdefgh"}))).status).toBe(503);
+    expect(begin).not.toHaveBeenCalled();
+  });
+  it("rejects missing, false, or stale legal acknowledgements", async () => {
+    const base = {email:"trainer@example.com",password:"abcdefgh"};
+    for (const value of [undefined, null, {...legal, agreementAccepted:false}, {...legal, consentAccepted:false}, {...legal, consent:"obsolete"}, {...legal, extra:true}]) {
+      const response = await POST(request({...base, legal:value}, false));
+      expect(response.status).toBe(400);
+    }
+    expect(begin).not.toHaveBeenCalled();
+    expect(rate).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("defaults closed when registration mode is absent", async () => {
     vi.stubEnv("TRAINERCRM_REGISTRATION_MODE", "");
     const response = await POST(request({email:"trainer@example.com",password:"abcdefgh"}));
@@ -32,7 +49,7 @@ describe("POST /api/auth/register", () => {
     expect(rate).not.toHaveBeenCalled();
     const allowed = await POST(request({email:"test.trainer@example.com",password:"abcdefgh"}));
     expect(allowed.status).toBe(202);
-    expect(begin).toHaveBeenCalledWith("test.trainer@example.com","abcdefgh");
+    expect(begin).toHaveBeenCalledWith("test.trainer@example.com","abcdefgh",legal);
   });
   it("enqueues a confirmation and never returns the token", async () => {
     begin.mockResolvedValue({email:"trainer@example.com",token:"X".repeat(43)});
@@ -40,7 +57,7 @@ describe("POST /api/auth/register", () => {
     expect(res.status).toBe(202);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual({status:"CHECK_EMAIL"});
-    expect(begin).toHaveBeenCalledWith("trainer@example.com","strong-pass");
+    expect(begin).toHaveBeenCalledWith("trainer@example.com","strong-pass",legal);
     expect(send).toHaveBeenCalledWith("trainer@example.com","X".repeat(43));
   });
   it("responds identically when an email is registered or in cooldown", async () => {

@@ -102,3 +102,121 @@ describe("registration password security", () => {
     )).toContain("$N=16384,");
   }, 15000);
 });
+
+describe("registration password blocklist", () => {
+  it.each([
+    "12345678",
+    "PASSWORD",
+    "qwerty123",
+    "пароль123",
+    "ПАРОЛЬ123",
+    "TrainerCRM",
+    "aaaaaaaa",
+  ])("rejects a blocked password: %s", async (weakPassword) => {
+    const query = vi.fn();
+
+    await expect(beginTrainerRegistration(
+      "trainer@example.com",
+      weakPassword,
+      legal,
+      query as unknown as DatabaseQuery,
+    )).rejects.toMatchObject({
+      code: "PASSWORD_WEAK",
+    });
+
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the blocklist is unavailable", async () => {
+    const blocklist = await import("./password-blocklist");
+
+    const spy = vi.spyOn(
+      blocklist,
+      "isBlockedTrainerPassword",
+    ).mockImplementation(() => {
+      throw new blocklist.PasswordBlocklistError();
+    });
+
+    const query = vi.fn();
+
+    try {
+      await expect(beginTrainerRegistration(
+        "trainer@example.com",
+        password,
+        legal,
+        query as unknown as DatabaseQuery,
+      )).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+      });
+
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("password blocklist resource protection", () => {
+  it("never hashes a blocked password", async () => {
+    const hashing = await import("../auth/trainer-password");
+
+    const spy = vi.spyOn(
+      hashing,
+      "hashTrainerPassword",
+    );
+
+    const query = vi.fn();
+
+    try {
+      await expect(beginTrainerRegistration(
+        "trainer@example.com",
+        "12345678",
+        legal,
+        query as unknown as DatabaseQuery,
+      )).rejects.toMatchObject({
+        code: "PASSWORD_WEAK",
+      });
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("never hashes a password when the blocklist is unavailable", async () => {
+    const hashing = await import("../auth/trainer-password");
+    const blocklist = await import("./password-blocklist");
+
+    const hashSpy = vi.spyOn(
+      hashing,
+      "hashTrainerPassword",
+    );
+
+    const blocklistSpy = vi.spyOn(
+      blocklist,
+      "isBlockedTrainerPassword",
+    ).mockImplementation(() => {
+      throw new blocklist.PasswordBlocklistError();
+    });
+
+    const query = vi.fn();
+
+    try {
+      await expect(beginTrainerRegistration(
+        "trainer@example.com",
+        password,
+        legal,
+        query as unknown as DatabaseQuery,
+      )).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+      });
+
+      expect(hashSpy).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      hashSpy.mockRestore();
+      blocklistSpy.mockRestore();
+    }
+  });
+});

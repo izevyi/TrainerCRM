@@ -1,0 +1,21 @@
+{
+  "formatVersion": 1,
+  "algorithm": "SHA-256",
+  "recordBytes": 32,
+  "encoding": "UTF-8",
+  "matching": "exact",
+  "sorted": true,
+  "minimumCodePoints": 8,
+  "maximumUtf8Bytes": 1024,
+  "entryCount": 47324,
+  "binaryBytes": 1514368,
+  "binarySha256": "4a28a8ba22556556f26a80f1b852bb40db06d408669a66e7371d4a294fc00173",
+  "source": {
+    "repository": "https://github.com/danielmiessler/SecLists",
+    "revision": "6becb9c84a7e32f1f1a98f81bda11d8f34725d03",
+    "path": "Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt",
+    "sha256": "c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0",
+    "originalPublisher": "NCSC",
+    "originalDataset": "Pwned Passwords"
+  }
+}

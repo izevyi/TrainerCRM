@@ -59,6 +59,24 @@ export function TrainerRegistration({ onBack, verificationToken }: Props) {
         setStage("sent"); setPassword(""); setRepeat("");
       } else {
         setStage("form");
+
+        if (response.status === 400) {
+          const error: unknown = await response.json()
+            .catch(() => null);
+
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "error" in error &&
+            error.error === "PASSWORD_WEAK"
+          ) {
+            setMessage(
+              "Этот пароль слишком распространён или небезопасен. Придумайте другой пароль."
+            );
+            return;
+          }
+        }
+
         setMessage(response.status===429 ? "Слишком много запросов. Повторите через минуту." :
           response.status===400 ? "Проверьте email, пароль и согласия. При изменении документов обновите страницу." :
           "Регистрация временно недоступна. Попробуйте позже.");

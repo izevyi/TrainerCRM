@@ -309,6 +309,17 @@ unset app_password
     exec setsid ./node_modules/.bin/next start --hostname 127.0.0.1 --port "$app_port"
   fi
 
+  if [ "${TRAINERCRM_DEMO_REGISTRATION_HTTP_TEST:-0}" = 1 ]; then
+    unset TRAINERCRM_SMTP_HOST TRAINERCRM_SMTP_PORT
+    unset TRAINERCRM_SMTP_LOGIN TRAINERCRM_SMTP_API_KEY
+    unset TRAINERCRM_SMTP_FROM
+
+    export TRAINERCRM_REGISTRATION_MODE=public
+    export TRAINERCRM_STRONG_PASSWORD_HASHES=1
+
+    exec setsid ./node_modules/.bin/next dev --webpack --hostname 127.0.0.1 --port "$app_port"
+  fi
+
   if [ "${TRAINERCRM_DEMO_WEBPACK:-0}" = 1 ]; then
     exec setsid ./node_modules/.bin/next dev --webpack --hostname 127.0.0.1 --port "$app_port"
   fi
@@ -371,6 +382,61 @@ SQL
 
   echo "PASS: both credentials now use strong scrypt"
   echo "PASS: HTTP password integration completed"
+
+  exit 0
+fi
+
+
+if [ "${TRAINERCRM_DEMO_REGISTRATION_HTTP_TEST:-0}" = 1 ]; then
+
+  pending_count() {
+    "$psql" -X -At \
+      --host="$socket_dir" \
+      --port="$pg_port" \
+      --username="$cluster_admin" \
+      --dbname="$database_name" \
+      -v ON_ERROR_STOP=1 \
+      -c 'SELECT count(*) FROM authn.trainer_registration_pending'
+  }
+
+  echo "===== INITIAL REGISTRATION STATE ====="
+
+  test "$(pending_count)" = 0
+
+  legal_file="$frontend_dir/lib/registration/legal-versions.ts"
+
+  echo "===== WEAK PASSWORD HTTP TESTS ====="
+
+  python3 "$script_dir/trainer-registration-blocklist-http.py" \
+      "$base_url" "$legal_file" weak
+
+  test "$(pending_count)" = 0
+
+  echo "PASS: weak passwords created no pending registrations"
+
+  echo "===== UNLISTED PASSWORD HTTP TEST ====="
+
+  python3 "$script_dir/trainer-registration-blocklist-http.py" \
+      "$base_url" "$legal_file" allowed
+
+  test "$(pending_count)" = 1
+
+  echo "PASS: accepted password created one pending registration"
+
+  echo "===== VERIFY ACTIVE ACCOUNT COUNT ====="
+
+  accounts="$("$psql" -X -At \
+      --host="$socket_dir" \
+      --port="$pg_port" \
+      --username="$cluster_admin" \
+      --dbname="$database_name" \
+      -v ON_ERROR_STOP=1 \
+      -c 'SELECT count(*) FROM authn.trainer_password_credentials')"
+
+  test "$accounts" = 2
+
+  echo "PASS: no unverified trainer account was activated"
+  echo "PASS: registration blocklist HTTP integration completed"
 
   exit 0
 fi

@@ -52,6 +52,13 @@ export function createRegisterHandler(
       // Identical response for known accounts and pending/cooldown cases.
       return accepted();
     } catch (error) {
+      if (error instanceof RegistrationError && error.code==="PASSWORD_WEAK") {
+        return Response.json(
+          { error: "PASSWORD_WEAK" },
+          { status: 400, headers: HEADERS },
+        );
+      }
+
       if (error instanceof RegistrationError && error.code==="INVALID") return invalid();
       return unavailable();
     }

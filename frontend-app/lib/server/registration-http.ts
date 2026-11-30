@@ -26,6 +26,34 @@ export async function limitedJsonBody(request: Request, maxBytes = REGISTRATION_
 export function allowedRegistrationOrigin(request: Request, env: Readonly<Record<string,string|undefined>> = process.env): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return true; // non-browser callers still have durable limits
-  const allowed = env.NODE_ENV === "production" ? "https://trainer-crm.ru" : new URL(request.url).origin;
-  return origin === allowed;
+  if (env.NODE_ENV === "production") {
+    return origin === "https://trainer-crm.ru";
+  }
+
+  const target = new URL(request.url);
+
+  if (origin === target.origin) return true;
+
+  // Next.js may represent a local IPv4 request as localhost.
+  // Permit only these loopback aliases in development.
+  if (env.NODE_ENV !== "development") return false;
+
+  try {
+    const supplied = new URL(origin);
+
+    const loopback = (hostname: string) =>
+      hostname === "localhost" ||
+      hostname === "127.0.0.1";
+
+    return (
+      origin === supplied.origin &&
+      target.protocol === "http:" &&
+      supplied.protocol === target.protocol &&
+      supplied.port === target.port &&
+      loopback(target.hostname) &&
+      loopback(supplied.hostname)
+    );
+  } catch {
+    return false;
+  }
 }

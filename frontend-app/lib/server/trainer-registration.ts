@@ -6,9 +6,10 @@ import {
 } from "../auth/trainer-password";
 import { digestRegistrationToken, makeRegistrationToken, validRegistrationPassword } from "../registration/registration-token";
 import { queryDatabase, type DatabaseQuery } from "./db";
+import { isBlockedTrainerPassword } from "./password-blocklist";
 
 export class RegistrationError extends Error {
-  constructor(readonly code: "INVALID" | "UNAVAILABLE") {
+  constructor(readonly code: "INVALID" | "UNAVAILABLE" | "PASSWORD_WEAK") {
     super(code);
     this.name = "RegistrationError";
   }
@@ -27,6 +28,18 @@ export async function beginTrainerRegistration(
     canonical = normalizeEmailV1(email);
     if (!validRegistrationPassword(password) || !validRegistrationLegal(legal)) throw new Error("PASSWORD_INVALID");
   } catch { throw new RegistrationError("INVALID"); }
+
+  let blocked: boolean;
+
+  try {
+    blocked = isBlockedTrainerPassword(password);
+  } catch {
+    throw new RegistrationError("UNAVAILABLE");
+  }
+
+  if (blocked) {
+    throw new RegistrationError("PASSWORD_WEAK");
+  }
 
   try {
     const passwordHash = await hashTrainerPassword(

@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEGAL_VERSIONS } from "../../../../lib/registration/legal-versions";
 import { createRegisterHandler } from "./handler";
+import {
+  beginTrainerRegistration,
+  RegistrationError,
+} from "../../../../lib/server/trainer-registration";
+import type { DatabaseQuery } from "../../../../lib/server/db";
 
 const begin = vi.fn();
 const rate = vi.fn();
@@ -85,6 +90,82 @@ describe("POST /api/auth/register", () => {
     expect(response.status).toBe(503);
     expect(await response.text()).not.toContain("secret");
   });
+
+  it.each(["12345678", "пароль123"])(
+    "rejects a weak password through the real registration service: %s",
+    async (password) => {
+      const query = vi.fn();
+
+      const actualPOST = createRegisterHandler(
+        (email, candidate, legal) => beginTrainerRegistration(
+          email,
+          candidate,
+          legal,
+          query as unknown as DatabaseQuery,
+        ),
+        rate,
+        send,
+      );
+
+      const response = await actualPOST(request({
+        email: "trainer@example.com",
+        password,
+      }));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: "PASSWORD_WEAK",
+      });
+
+      expect(response.headers.get("cache-control"))
+        .toBe("no-store");
+
+      expect(response.headers.get("set-cookie"))
+        .toBeNull();
+
+      expect(rate).toHaveBeenCalledTimes(1);
+      expect(query).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns 503 when password verification is unavailable", async () => {
+    begin.mockRejectedValue(
+      new RegistrationError("UNAVAILABLE"),
+    );
+
+    const response = await POST(request({
+      email: "trainer@example.com",
+      password: "winter-lantern-copper-7391",
+    }));
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: "REGISTRATION_UNAVAILABLE",
+    });
+
+    expect(response.headers.get("cache-control"))
+      .toBe("no-store");
+
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("enforces the rate limit before weak password checking", async () => {
+    rate.mockResolvedValue(false);
+
+    const response = await POST(request({
+      email: "trainer@example.com",
+      password: "12345678",
+    }));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after"))
+      .toBe("60");
+
+    expect(begin).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("fails closed on SMTP error, without returning credentials", async () => {
     begin.mockResolvedValue({email:"trainer@example.com",token:"X".repeat(43)});
     send.mockRejectedValue(new Error("SMTP_SECRET_PLAINTEXT"));

@@ -12,11 +12,21 @@ describe("self registration token and password", () => {
     expect(digestRegistrationToken(one)).not.toEqual(digestRegistrationToken(two));
     expect(() => digestRegistrationToken("insecure")) .toThrow();
   });
-  it("requires at least eight Unicode characters", () => {
-    expect(validRegistrationPassword("abc1234")).toBe(false);
-    expect(validRegistrationPassword("abc12345")).toBe(true);
-    expect(validRegistrationPassword("пароль12")).toBe(true);
-    expect(validRegistrationPassword("абвгдеж")).toBe(false);
+  it("requires at least fifteen Unicode code points", () => {
+    expect(validRegistrationPassword("")).toBe(false);
+    expect(validRegistrationPassword("abc12345")).toBe(false);
+    expect(validRegistrationPassword("violet-river-7")).toBe(false);
+    expect(validRegistrationPassword("violet-river-73")).toBe(true);
+    expect(validRegistrationPassword("\u044f".repeat(14))).toBe(false);
+    expect(validRegistrationPassword("\u044f".repeat(15))).toBe(true);
+    expect(validRegistrationPassword("\u{1F642}".repeat(14))).toBe(false);
+    expect(validRegistrationPassword("\u{1F642}".repeat(15))).toBe(true);
+  });
+
+  it("enforces the UTF-8 byte limit", () => {
+    expect(validRegistrationPassword("x".repeat(1024))).toBe(true);
     expect(validRegistrationPassword("x".repeat(1025))).toBe(false);
+    expect(validRegistrationPassword("\u{1F642}".repeat(256))).toBe(true);
+    expect(validRegistrationPassword("\u{1F642}".repeat(257))).toBe(false);
   });
 });

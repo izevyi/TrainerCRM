@@ -75,10 +75,19 @@ def register(email, password, status, error):
 
 
 if phase == "weak":
+    register(
+        "short-test@example.invalid",
+        "violet-river-7",
+        400,
+        "INVALID_REGISTRATION",
+    )
+
+    print("PASS: fourteen-character password rejected")
+
     for password in [
-        "12345678",
-        "пароль123",
-        "TrainerCRM",
+        "123456789012345",
+        "я" * 15,
+        "a" * 15,
     ]:
         register(
             "weak-test@example.invalid",
@@ -89,7 +98,7 @@ if phase == "weak":
 
     register(
         "weak-test@example.invalid",
-        "12345678",
+        "123456789012345",
         429,
         "RATE_LIMITED",
     )

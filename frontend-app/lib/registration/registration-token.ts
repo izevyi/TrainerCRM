@@ -20,6 +20,6 @@ export function digestRegistrationToken(token: string): Buffer {
 }
 
 export function validRegistrationPassword(password: string): boolean {
-  // Eight Unicode characters, not eight UTF-8 bytes.
-  return Array.from(password).length >= 8 && Buffer.byteLength(password, "utf8") <= 1024;
+  // At least fifteen Unicode code points, at most 1024 UTF-8 bytes.
+  return Array.from(password).length >= 15 && Buffer.byteLength(password, "utf8") <= 1024;
 }

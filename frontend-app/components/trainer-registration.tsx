@@ -39,8 +39,8 @@ export function TrainerRegistration({ onBack, verificationToken }: Props) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current) return;
-    if (Array.from(password).length<8 || password!==repeat) {
-      setMessage("Пароль должен содержать минимум 8 символов, оба пароля должны совпадать.");
+    if (Array.from(password).length<15 || password!==repeat) {
+      setMessage("Пароль должен содержать минимум 15 символов, оба пароля должны совпадать.");
       return;
     }
     if (!agreementAccepted || !consentAccepted) {
@@ -100,7 +100,7 @@ export function TrainerRegistration({ onBack, verificationToken }: Props) {
         <div><label htmlFor="signup-email">Электронная почта</label>
           <input id="signup-email" type="email" autoComplete="email" maxLength={254} required value={email}
             disabled={stage==="sending"} onChange={(e)=>setEmail(e.target.value)} /></div>
-        <div><label htmlFor="signup-password">Пароль (от 8 символов)</label>
+        <div><label htmlFor="signup-password">Пароль (от 15 символов)</label>
           <input id="signup-password" type="password" autoComplete="new-password" maxLength={1024} required value={password}
             disabled={stage==="sending"} onChange={(e)=>setPassword(e.target.value)} /></div>
         <div><label htmlFor="signup-repeat">Повторите пароль</label>

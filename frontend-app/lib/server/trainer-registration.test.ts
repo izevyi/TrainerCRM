@@ -105,14 +105,19 @@ describe("registration password security", () => {
 
 describe("registration password blocklist", () => {
   it.each([
-    "12345678",
-    "PASSWORD",
-    "qwerty123",
-    "пароль123",
-    "ПАРОЛЬ123",
-    "TrainerCRM",
-    "aaaaaaaa",
-  ])("rejects a blocked password: %s", async (weakPassword) => {
+    ["12345678", "INVALID"],
+    ["PASSWORD", "INVALID"],
+    ["qwerty123", "INVALID"],
+    ["пароль123", "INVALID"],
+    ["ПАРОЛЬ123", "INVALID"],
+    ["TrainerCRM", "INVALID"],
+    ["aaaaaaaa", "INVALID"],
+    ["violet-river-7", "INVALID"],
+    ["123456789012345", "PASSWORD_WEAK"],
+    ["a".repeat(15), "PASSWORD_WEAK"],
+    ["я".repeat(15), "PASSWORD_WEAK"],
+    ["!".repeat(15), "PASSWORD_WEAK"],
+  ])("rejects an invalid or blocked password: %s", async (weakPassword, expectedCode) => {
     const query = vi.fn();
 
     await expect(beginTrainerRegistration(
@@ -121,7 +126,7 @@ describe("registration password blocklist", () => {
       legal,
       query as unknown as DatabaseQuery,
     )).rejects.toMatchObject({
-      code: "PASSWORD_WEAK",
+      code: expectedCode,
     });
 
     expect(query).not.toHaveBeenCalled();
@@ -170,7 +175,7 @@ describe("password blocklist resource protection", () => {
     try {
       await expect(beginTrainerRegistration(
         "trainer@example.com",
-        "12345678",
+        "123456789012345",
         legal,
         query as unknown as DatabaseQuery,
       )).rejects.toMatchObject({

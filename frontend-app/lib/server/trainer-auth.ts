@@ -97,15 +97,6 @@ export async function loginTrainer(
   password: string,
   query: DatabaseQuery = queryDatabase,
 ): Promise<TrainerLoginResult> {
-  return loginTrainerAttempt(email, password, query, true);
-}
-
-async function loginTrainerAttempt(
-  email: string,
-  password: string,
-  query: DatabaseQuery,
-  retryRehashConflict: boolean,
-): Promise<TrainerLoginResult> {
   let canonicalEmail: string;
   try {
     canonicalEmail = normalizeEmailV1(email);
@@ -113,6 +104,26 @@ async function loginTrainerAttempt(
     throw new TrainerAuthError("INVALID_CREDENTIALS");
   }
 
+  try {
+    return await loginTrainerAttempt(canonicalEmail, password, query, true);
+  } catch (error) {
+    if (error instanceof TrainerAuthError && error.code === "INVALID_CREDENTIALS") {
+      try {
+        await query("SELECT authn.record_rejected_trainer_login()");
+      } catch {
+        throw new TrainerAuthError("UNAVAILABLE");
+      }
+    }
+    throw error;
+  }
+}
+
+async function loginTrainerAttempt(
+  canonicalEmail: string,
+  password: string,
+  query: DatabaseQuery,
+  retryRehashConflict: boolean,
+): Promise<TrainerLoginResult> {
   try {
     const resolved = await query<PasswordRow>(
       `SELECT trainer_subject_id, email_identity_id, tenant_id, password_hash,
@@ -167,7 +178,7 @@ async function loginTrainerAttempt(
       } catch (error) {
         if (retryRehashConflict && isRehashConflict(error)) {
           return await loginTrainerAttempt(
-            email, password, query, false,
+            canonicalEmail, password, query, false,
           );
         }
 

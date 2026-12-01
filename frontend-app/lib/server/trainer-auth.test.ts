@@ -16,6 +16,7 @@ const IDs = {
   tenant: "33333333-3333-4333-8333-333333333333",
   session: "44444444-4444-4444-8444-444444444444",
 };
+const rejectedLoginQuery = "SELECT authn.record_rejected_trainer_login()";
 const changedAt = "2026-11-01 07:00:00.123456+07";
 const resolvePasswordQuery = `SELECT trainer_subject_id, email_identity_id, tenant_id, password_hash,
               password_changed_at::text AS password_changed_at
@@ -82,15 +83,28 @@ describe("trainer authentication service", () => {
     }] }) as unknown as DatabaseQuery;
     await expect(loginTrainer("trainer@example.com", "wrong", query))
       .rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenNthCalledWith(1, resolvePasswordQuery, ["trainer@example.com"]);
+    expect(query).toHaveBeenNthCalledWith(2, rejectedLoginQuery);
   });
 
-  it("collapses absent users and malformed email to invalid credentials", async () => {
+  it("records the same anonymous rejection for an unknown account and skips malformed email", async () => {
     const query = vi.fn().mockResolvedValue({ rowCount: 0, rows: [] }) as unknown as DatabaseQuery;
     await expect(loginTrainer("nobody@example.com", "password", query))
       .rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
+    expect(query).toHaveBeenNthCalledWith(2, rejectedLoginQuery);
     await expect(loginTrainer("bad email", "password", query))
       .rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a generic unavailable error if a credential rejection cannot be recorded", async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+      .mockRejectedValueOnce(new Error("private audit error")) as unknown as DatabaseQuery;
+    await expect(loginTrainer("nobody@example.com", "wrong", query))
+      .rejects.toMatchObject({ code: "UNAVAILABLE", message: "UNAVAILABLE" });
+    expect(query).toHaveBeenNthCalledWith(2, rejectedLoginQuery);
   });
 
   it("maps database errors to unavailable without leaking their message", async () => {
@@ -280,6 +294,8 @@ describe("optional password rehash", () => {
       code: "INVALID_CREDENTIALS",
     });
 
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query).toHaveBeenNthCalledWith(3, resolvePasswordQuery, ["trainer@example.com"]);
+    expect(query).toHaveBeenNthCalledWith(4, rejectedLoginQuery);
   }, 15000);
 });

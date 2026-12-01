@@ -183,7 +183,7 @@ print("PASS: HTTP overload handling observed")
 
 print("===== INDEPENDENT RATE LIMIT CHECK =====")
 
-for i in range(6):
+for i in range(8):
     result = login(
         "rate-limit@example.invalid",
         "wrong-password",
@@ -223,6 +223,16 @@ for email, password in [
         "/api/clients", cookie=cookie
     )[0] == 200
 
-    print("PASS: login, session and client API")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        logouts = [pool.submit(request, "/api/auth/logout", {}, 40, cookie) for _ in range(2)]
+        for logout in logouts:
+            status, _, body, clearing_cookie = logout.result()
+            assert status == 204 and not body
+            assert clearing_cookie and "Max-Age=0" in clearing_cookie
+    assert request("/api/auth/logout", payload={}, cookie=cookie)[0] == 204
+    assert request("/api/auth/logout", payload={})[0] == 204
+    assert request("/api/auth/me", cookie=cookie)[0] == 401
+
+    print("PASS: login, session, client API and idempotent logout")
 
 print("PASS: real HTTP authentication security tests")

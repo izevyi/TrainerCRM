@@ -2,7 +2,10 @@ import { normalizeEmailV1 } from "../../../../lib/auth/email-invitations";
 import { allowedRegistrationOrigin, limitedJsonBody } from "../../../../lib/server/registration-http";
 import { sendPasswordResetEmail } from "../../../../lib/server/registration-mail";
 import { allowPasswordResetRequest } from "../../../../lib/server/registration-rate-limit";
-import { beginTrainerPasswordReset } from "../../../../lib/server/trainer-password-reset";
+import {
+  beginTrainerPasswordReset,
+  markTrainerPasswordResetDelivered,
+} from "../../../../lib/server/trainer-password-reset";
 
 const HEADERS = { "Cache-Control": "no-store" };
 
@@ -11,6 +14,7 @@ export function createPasswordResetRequestHandler(
   rate = allowPasswordResetRequest,
   begin = beginTrainerPasswordReset,
   send = sendPasswordResetEmail,
+  markDelivered = markTrainerPasswordResetDelivered,
 ) {
   return async function POST(request: Request): Promise<Response> {
     let email: string;
@@ -33,7 +37,9 @@ export function createPasswordResetRequestHandler(
         afterResponse(async () => {
           try {
             const token = await begin(email);
-            if (token) await send(email, token);
+            if (!token) return;
+            await send(email, token);
+            await markDelivered(token);
           } catch {
             console.error("TRAINER_PASSWORD_RESET_DELIVERY_UNAVAILABLE");
           }

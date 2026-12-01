@@ -16,8 +16,9 @@ describe("password reset email request", () => {
     const token = "A".repeat(43);
     const begin = vi.fn(async (email: string) => email === "known@example.test" ? token : null);
     const send = vi.fn(async () => {});
+    const markDelivered = vi.fn(async () => {});
     const handler = createPasswordResetRequestHandler(
-      (work) => { queue.push(work); }, async () => true, begin, send,
+      (work) => { queue.push(work); }, async () => true, begin, send, markDelivered,
     );
 
     const known = await handler(request(" Known@example.test "));
@@ -30,6 +31,8 @@ describe("password reset email request", () => {
     expect(begin).not.toHaveBeenCalled();
     await Promise.all(queue.map((work) => work()));
     expect(send).toHaveBeenCalledExactlyOnceWith("known@example.test", token);
+    expect(markDelivered).toHaveBeenCalledExactlyOnceWith(token);
+    expect(send.mock.invocationCallOrder[0]).toBeLessThan(markDelivered.mock.invocationCallOrder[0]);
   });
 
   it("rejects foreign origins and acknowledges throttled requests without scheduling mail", async () => {

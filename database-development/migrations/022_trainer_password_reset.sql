@@ -26,8 +26,11 @@ CREATE TABLE authn.trainer_password_resets (
     REFERENCES authn.trainer_password_credentials(trainer_subject_id) ON DELETE CASCADE,
   email_identity_id uuid NOT NULL,
   password_changed_at timestamptz NOT NULL,
-  token_digest bytea NOT NULL UNIQUE CHECK (octet_length(token_digest) = 32),
-  issued_at timestamptz NOT NULL
+  token_digest bytea UNIQUE CHECK (octet_length(token_digest) = 32),
+  issued_at timestamptz,
+  pending_digest bytea UNIQUE CHECK (octet_length(pending_digest) = 32),
+  last_requested_at timestamptz NOT NULL,
+  CHECK ((token_digest IS NULL) = (issued_at IS NULL))
 );
 REVOKE ALL ON authn.trainer_password_resets FROM PUBLIC, trainercrm_app;
 
@@ -64,15 +67,17 @@ BEGIN
   END IF;
 
   v_now := clock_timestamp();
+  DELETE FROM authn.trainer_password_resets
+   WHERE trainer_subject_id = v_trainer
+     AND (email_identity_id <> v_email_identity OR password_changed_at <> v_changed);
+
   INSERT INTO authn.trainer_password_resets AS reset
-    (trainer_subject_id, email_identity_id, password_changed_at, token_digest, issued_at)
+    (trainer_subject_id, email_identity_id, password_changed_at, pending_digest, last_requested_at)
   VALUES (v_trainer, v_email_identity, v_changed, p_digest, v_now)
   ON CONFLICT (trainer_subject_id) DO UPDATE
-    SET email_identity_id = EXCLUDED.email_identity_id,
-        password_changed_at = EXCLUDED.password_changed_at,
-        token_digest = EXCLUDED.token_digest,
-        issued_at = EXCLUDED.issued_at
-  WHERE reset.issued_at <= v_now - interval '2 minutes';
+    SET pending_digest = EXCLUDED.pending_digest,
+        last_requested_at = EXCLUDED.last_requested_at
+  WHERE reset.last_requested_at <= v_now - interval '2 minutes';
 
   IF NOT FOUND THEN
     RETURN false;
@@ -85,30 +90,47 @@ BEGIN
 END
 $function$;
 
--- Internal lookup. The address is used only for the completion notification.
+-- Leave the previous link usable until SMTP accepts the new one. An older
+-- delivery callback must not supersede a newer request or a completed reset.
+CREATE FUNCTION authn.mark_trainer_password_reset_delivered(p_digest bytea)
+RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+  UPDATE authn.trainer_password_resets
+     SET token_digest = pending_digest,
+         issued_at = last_requested_at,
+         pending_digest = NULL
+   WHERE pending_digest = p_digest
+     AND last_requested_at > clock_timestamp() - interval '20 minutes'
+$function$;
+
+-- A recipient can use the pending link if SMTP accepted the message but
+-- its acknowledgement was delayed or lost. Either link consumes both.
 CREATE FUNCTION authn.trainer_password_reset_target(p_digest bytea)
-RETURNS TABLE (trainer_subject_id uuid, tenant_id uuid, canonical_email text)
+RETURNS TABLE (trainer_subject_id uuid, tenant_id uuid, canonical_email text, strong_hash boolean)
 LANGUAGE sql VOLATILE
 SET search_path = pg_catalog, pg_temp
 AS $function$
-  SELECT reset.trainer_subject_id, login.tenant_id, identity.canonical_email
+  SELECT reset.trainer_subject_id, login.tenant_id, identity.canonical_email,
+         starts_with(login.password_hash, '$scrypt$v=1$N=131072,')
     FROM authn.trainer_password_resets AS reset
     JOIN authn.email_identities AS identity ON identity.id = reset.email_identity_id
     JOIN LATERAL authn.resolve_trainer_password(identity.canonical_email) AS login
       ON login.trainer_subject_id = reset.trainer_subject_id
      AND login.email_identity_id = reset.email_identity_id
      AND login.password_changed_at = reset.password_changed_at
-   WHERE reset.token_digest = p_digest
-     AND reset.issued_at > clock_timestamp() - interval '20 minutes'
+   WHERE (reset.token_digest = p_digest AND reset.issued_at > clock_timestamp() - interval '20 minutes')
+      OR (reset.pending_digest = p_digest AND reset.last_requested_at > clock_timestamp() - interval '20 minutes')
 $function$;
 REVOKE ALL ON FUNCTION authn.trainer_password_reset_target(bytea) FROM PUBLIC, trainercrm_app;
 
-CREATE FUNCTION authn.trainer_password_reset_is_usable(p_digest bytea)
+CREATE FUNCTION authn.trainer_password_reset_requires_strong_hash(p_digest bytea)
 RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $function$
-  SELECT EXISTS (SELECT 1 FROM authn.trainer_password_reset_target(p_digest))
+  SELECT target.strong_hash FROM authn.trainer_password_reset_target(p_digest) AS target
 $function$;
 
 CREATE FUNCTION authn.complete_trainer_password_reset(p_digest bytea, p_hash text)
@@ -121,6 +143,7 @@ DECLARE
   v_tenant uuid;
   v_now timestamptz;
   v_email text;
+  v_strong_hash boolean;
 BEGIN
   IF p_digest IS NULL OR octet_length(p_digest) <> 32 OR p_hash IS NULL OR
      p_hash !~ $regex$^\$scrypt\$v=1\$N=(16384|131072),r=8,p=1\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$$regex$
@@ -131,7 +154,7 @@ BEGIN
   SELECT credential.trainer_subject_id INTO v_trainer
     FROM authn.trainer_password_resets AS reset
     JOIN authn.trainer_password_credentials AS credential USING (trainer_subject_id)
-   WHERE reset.token_digest = p_digest
+   WHERE reset.token_digest = p_digest OR reset.pending_digest = p_digest
    FOR UPDATE OF credential;
 
   IF NOT FOUND THEN
@@ -140,12 +163,17 @@ BEGIN
 
   -- Re-read eligibility and expiry after the credential lock. An earlier
   -- completion or replacement may have invalidated the token while we waited.
-  SELECT target.tenant_id, target.canonical_email INTO v_tenant, v_email
+  SELECT target.tenant_id, target.canonical_email, target.strong_hash
+    INTO v_tenant, v_email, v_strong_hash
     FROM authn.trainer_password_reset_target(p_digest) AS target
    WHERE target.trainer_subject_id = v_trainer;
 
   IF NOT FOUND THEN
     RETURN NULL;
+  END IF;
+
+  IF v_strong_hash AND NOT starts_with(p_hash, '$scrypt$v=1$N=131072,') THEN
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'PASSWORD_RESET_REQUIRES_STRONG_HASH';
   END IF;
 
   v_now := clock_timestamp();
@@ -169,10 +197,12 @@ END
 $function$;
 
 REVOKE ALL ON FUNCTION authn.begin_trainer_password_reset(text, bytea),
-  authn.trainer_password_reset_is_usable(bytea),
+  authn.mark_trainer_password_reset_delivered(bytea),
+  authn.trainer_password_reset_requires_strong_hash(bytea),
   authn.complete_trainer_password_reset(bytea, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION authn.begin_trainer_password_reset(text, bytea),
-  authn.trainer_password_reset_is_usable(bytea),
+  authn.mark_trainer_password_reset_delivered(bytea),
+  authn.trainer_password_reset_requires_strong_hash(bytea),
   authn.complete_trainer_password_reset(bytea, text) TO trainercrm_app;
 
 COMMIT;

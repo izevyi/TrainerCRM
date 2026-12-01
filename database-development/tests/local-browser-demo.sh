@@ -306,6 +306,11 @@ unset app_password
   if [ "${TRAINERCRM_DEMO_AUTH_HTTP_TEST:-0}" = 1 ]; then
     export NODE_ENV=production
     export TRAINERCRM_STRONG_PASSWORD_HASHES=1
+    export RESET_TEST_MAILBOX="$runtime_dir/reset-mailbox.jsonl"
+    export TRAINERCRM_SMTP_HOST=smtp.mail.selcloud.ru TRAINERCRM_SMTP_PORT=1127
+    export TRAINERCRM_SMTP_LOGIN=123 TRAINERCRM_SMTP_API_KEY=synthetic-fixture-key
+    export TRAINERCRM_SMTP_FROM=no-reply@trainer-crm.ru
+    export NODE_OPTIONS="--require=\"$script_dir/password-reset-smtp-fixture.cjs\""
     exec setsid ./node_modules/.bin/next start --hostname 127.0.0.1 --port "$app_port"
   fi
 
@@ -385,6 +390,11 @@ SQL
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-login-audit.sql"
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-password-reset.sql"
+
+  HTTP_TEST_BASE_URL="$base_url" HTTP_TEST_PASSWORD_ONE="$trainer_one_password" \
+  HTTP_TEST_PASSWORD_TWO="$trainer_two_password" RESET_TEST_MAILBOX="$runtime_dir/reset-mailbox.jsonl" \
+  PGHOST="$socket_dir" PGPORT="$pg_port" PGUSER="$operator_role" PGDATABASE="$database_name" \
+    python3 "$script_dir/trainer-password-reset-http-test.py"
   echo "PASS: HTTP password integration completed"
 
   exit 0

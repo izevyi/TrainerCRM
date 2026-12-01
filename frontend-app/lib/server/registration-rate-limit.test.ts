@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { DatabaseQuery } from "./db";
-import { allowRegistrationAttempt, allowRegistrationVerificationAttempt } from "./registration-rate-limit";
+import { allowPasswordResetRequest, allowRegistrationAttempt, allowRegistrationVerificationAttempt } from "./registration-rate-limit";
 
 const env = {
   NODE_ENV: "production",
@@ -43,6 +43,30 @@ describe("durable signup quotas", () => {
   it("fails closed on unexpected database result", async () => {
     const q = vi.fn().mockResolvedValue({ rowCount: 0, rows: [] });
     await expect(allowRegistrationAttempt(request("192.0.2.10"), "one@example.test", q as unknown as DatabaseQuery, env)).rejects.toThrow("REGISTRATION_UNAVAILABLE");
+  });
+  it("isolates reset email quotas from registration quotas", async () => {
+    const registration = db();
+    const reset = db();
+    const browser = request("192.0.2.10");
+    await allowRegistrationAttempt(browser, "one@example.test", registration as unknown as DatabaseQuery, env);
+    await allowPasswordResetRequest(browser, "one@example.test", reset as unknown as DatabaseQuery, env);
+
+    const registrationKeys: Buffer[] = registration.mock.calls[0][1];
+    const resetKeys: Buffer[] = reset.mock.calls[0][1];
+    expect(resetKeys).toHaveLength(3);
+    expect(resetKeys.some((key) => registrationKeys.some((other) => key.equals(other)))).toBe(false);
+  });
+  it("shares the reset recipient quota across IPs and isolates the daily source cap", async () => {
+    const first = db();
+    const second = db();
+    await allowPasswordResetRequest(request("192.0.2.10"), "one@example.test", first as unknown as DatabaseQuery, env);
+    await allowPasswordResetRequest(request("192.0.2.11"), "one@example.test", second as unknown as DatabaseQuery, env);
+    const [, firstKeys] = first.mock.calls[0];
+    const [, secondKeys] = second.mock.calls[0];
+
+    expect(firstKeys[0]).not.toEqual(secondKeys[0]);
+    expect(firstKeys[1]).toEqual(secondKeys[1]);
+    expect(firstKeys[2]).not.toEqual(secondKeys[2]);
   });
   it("keeps verification on the separate existing login limiter", async () => {
     const q = db();

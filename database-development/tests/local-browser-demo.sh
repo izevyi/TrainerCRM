@@ -216,7 +216,7 @@ SQL
 } | "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$cluster_admin" \
   --dbname=postgres -v ON_ERROR_STOP=1 -v database_name="$database_name" >/dev/null
 
-for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime,012_trainer_appointments_runtime,013_trainer_workouts_runtime,014_trainer_login_rate_limit,015_trainer_client_weight_history,016_trainer_self_registration,017_trainer_registration_rate_quota,018_trainer_registration_legal,019_security_definer_search_path,020_trainer_password_rehash,021_trainer_login_audit}.sql; do
+for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime,012_trainer_appointments_runtime,013_trainer_workouts_runtime,014_trainer_login_rate_limit,015_trainer_client_weight_history,016_trainer_self_registration,017_trainer_registration_rate_quota,018_trainer_registration_legal,019_security_definer_search_path,020_trainer_password_rehash,021_trainer_login_audit,022_trainer_password_reset}.sql; do
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
 done
@@ -383,6 +383,8 @@ SQL
   echo "PASS: both credentials now use strong scrypt"
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-login-audit.sql"
+  "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
+    --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-password-reset.sql"
   echo "PASS: HTTP password integration completed"
 
   exit 0

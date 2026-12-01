@@ -93,29 +93,69 @@ function config(env: Readonly<Record<string,string|undefined>>) {
   return { host, port:1127, login, key, sender };
 }
 
+type Environment = Readonly<Record<string, string | undefined>>;
+
 export async function sendRegistrationEmail(
   email: string,
   token: string,
-  environment: Readonly<Record<string,string|undefined>> = process.env,
+  environment: Environment = process.env,
 ): Promise<void> {
-  const smtp = config(environment);
-  if (!/^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9.-]+$/.test(email)) {
-    throw new Error("SMTP_RECIPIENT_INVALID");
-  }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("SMTP_TOKEN_INVALID");
-  const link = "https://trainer-crm.ru/#verify=" + encodeURIComponent(token);
-  const body = [
+  const link = accountLink("/#verify=", token);
+  await sendAccountEmail(email, "Confirm your TrainerCRM registration", [
     "Вы запросили регистрацию тренера в TrainerCRM.",
     "Для подтверждения email откройте ссылку (действует 24 часа):",
     link,
     "",
     "Если это были не вы, просто проигнорируйте сообщение.",
-  ].join("\n");
+  ], environment);
+}
+
+export async function sendPasswordResetEmail(
+  email: string,
+  token: string,
+  environment: Environment = process.env,
+): Promise<void> {
+  const link = accountLink("/reset-password#token=", token);
+  await sendAccountEmail(email, "Reset your TrainerCRM password", [
+    "Вы запросили восстановление пароля TrainerCRM.",
+    "Откройте ссылку, чтобы задать новый пароль. Ссылка действует 20 минут:",
+    link,
+    "",
+    "Если вы не запрашивали восстановление, проигнорируйте это письмо.",
+  ], environment);
+}
+
+export async function sendPasswordChangedEmail(
+  email: string,
+  environment: Environment = process.env,
+): Promise<void> {
+  await sendAccountEmail(email, "Your TrainerCRM password was changed", [
+    "Пароль вашего аккаунта TrainerCRM был изменён. Прежние сеансы завершены.",
+    "Если это были не вы, обратитесь в поддержку: support@trainer-crm.ru.",
+  ], environment);
+}
+
+function accountLink(path: string, token: string): string {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("SMTP_TOKEN_INVALID");
+  return "https://trainer-crm.ru" + path + encodeURIComponent(token);
+}
+
+async function sendAccountEmail(
+  email: string,
+  subject: string,
+  lines: string[],
+  environment: Environment,
+): Promise<void> {
+  const smtp = config(environment);
+  if (!/^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9.-]+$/.test(email)) {
+    throw new Error("SMTP_RECIPIENT_INVALID");
+  }
+  const body = lines.join("\n");
   const base64 = Buffer.from(body, "utf8").toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? "";
   const message = [
     "From: <" + smtp.sender + ">",
     "To: <" + email + ">",
-    "Subject: Confirm your TrainerCRM registration",
+    "Subject: " + subject,
     "Date: " + new Date().toUTCString(),
     "Message-ID: <" + randomBytes(12).toString("hex") + "@trainer-crm.ru>",
     "MIME-Version: 1.0",

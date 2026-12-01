@@ -4,7 +4,8 @@ import { isIP } from "node:net";
 import { queryDatabase, type DatabaseQuery } from "./db";
 import { allowLoginAttempt } from "./login-rate-limit";
 
-const DOMAIN = "trainercrm.registration-quota.v2";
+const REGISTRATION_QUOTA = { domain: "trainercrm.registration-quota.v2", dailyLimitPerIp: false };
+const PASSWORD_RESET_QUOTA = { domain: "trainercrm.password-reset-quota.v1", dailyLimitPerIp: true };
 type Environment = Readonly<Record<string, string | undefined>>;
 
 // Quotas in migration 017: 5 per IP/hour, 3 per mailbox/day,
@@ -14,6 +15,27 @@ export async function allowRegistrationAttempt(
   canonicalEmail: string,
   query: DatabaseQuery = queryDatabase,
   environment: Environment = process.env,
+): Promise<boolean> {
+  return allowEmailRequest(request, canonicalEmail, REGISTRATION_QUOTA, query, environment);
+}
+
+// Reuse the durable counters. Keep the daily aggregate per IP for reset
+// so requests from one address cannot exhaust a site-wide recovery quota.
+export async function allowPasswordResetRequest(
+  request: Request,
+  canonicalEmail: string,
+  query: DatabaseQuery = queryDatabase,
+  environment: Environment = process.env,
+): Promise<boolean> {
+  return allowEmailRequest(request, canonicalEmail, PASSWORD_RESET_QUOTA, query, environment);
+}
+
+async function allowEmailRequest(
+  request: Request,
+  canonicalEmail: string,
+  quota: { domain: string; dailyLimitPerIp: boolean },
+  query: DatabaseQuery,
+  environment: Environment,
 ): Promise<boolean> {
   const encoded = environment.TRAINERCRM_LOGIN_RATE_SECRET;
   if (!encoded || !/^[A-Za-z0-9_-]{43}$/.test(encoded)) throw new Error("REGISTRATION_UNAVAILABLE");
@@ -28,11 +50,11 @@ export async function allowRegistrationAttempt(
 
   function hash(scope: string, value: string): Buffer {
     return createHmac("sha256", secret)
-      .update(DOMAIN + "\0" + scope + "\0" + value, "utf8").digest();
+      .update(quota.domain + "\0" + scope + "\0" + value, "utf8").digest();
   }
   const response = await query<{ allowed: boolean }>(
     "SELECT authn.consume_trainer_registration_attempt($1::bytea,$2::bytea,$3::bytea) AS allowed",
-    [hash("ip", ip), hash("email", canonicalEmail), hash("global", "all")],
+    [hash("ip", ip), hash("email", canonicalEmail), hash("global", quota.dailyLimitPerIp ? ip : "all")],
   );
   if (response.rowCount !== 1 || response.rows.length !== 1 ||
       typeof response.rows[0]?.allowed !== "boolean") {

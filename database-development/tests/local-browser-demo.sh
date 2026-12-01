@@ -216,7 +216,7 @@ SQL
 } | "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$cluster_admin" \
   --dbname=postgres -v ON_ERROR_STOP=1 -v database_name="$database_name" >/dev/null
 
-for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime,012_trainer_appointments_runtime,013_trainer_workouts_runtime,014_trainer_login_rate_limit,015_trainer_client_weight_history,016_trainer_self_registration,017_trainer_registration_rate_quota,018_trainer_registration_legal,019_security_definer_search_path,020_trainer_password_rehash,021_trainer_login_audit}.sql; do
+for migration in "$migrations_dir"/{001_extensions,002_schema,003_booking_functions,004_auth_foundation,005_auth_invitation_commands,006_email_subject_compatibility,007_auth_invitation_acceptance,008_auth_preauth_nonce_consumption,009_trainer_login_foundation,010_trainer_login_runtime,011_trainer_clients_runtime,012_trainer_appointments_runtime,013_trainer_workouts_runtime,014_trainer_login_rate_limit,015_trainer_client_weight_history,016_trainer_self_registration,017_trainer_registration_rate_quota,018_trainer_registration_legal,019_security_definer_search_path,020_trainer_password_rehash,021_trainer_login_audit,022_trainer_password_reset}.sql; do
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
 done
@@ -306,6 +306,11 @@ unset app_password
   if [ "${TRAINERCRM_DEMO_AUTH_HTTP_TEST:-0}" = 1 ]; then
     export NODE_ENV=production
     export TRAINERCRM_STRONG_PASSWORD_HASHES=1
+    export RESET_TEST_MAILBOX="$runtime_dir/reset-mailbox.jsonl"
+    export TRAINERCRM_SMTP_HOST=smtp.mail.selcloud.ru TRAINERCRM_SMTP_PORT=1127
+    export TRAINERCRM_SMTP_LOGIN=123 TRAINERCRM_SMTP_API_KEY=synthetic-fixture-key
+    export TRAINERCRM_SMTP_FROM=no-reply@trainer-crm.ru
+    export NODE_OPTIONS="--require=\"$script_dir/password-reset-smtp-fixture.cjs\""
     exec setsid ./node_modules/.bin/next start --hostname 127.0.0.1 --port "$app_port"
   fi
 
@@ -383,6 +388,13 @@ SQL
   echo "PASS: both credentials now use strong scrypt"
   "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
     --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-login-audit.sql"
+  "$psql" -X --host="$socket_dir" --port="$pg_port" --username="$operator_role" \
+    --dbname="$database_name" -v ON_ERROR_STOP=1 -f "$script_dir/trainer-password-reset.sql"
+
+  HTTP_TEST_BASE_URL="$base_url" HTTP_TEST_PASSWORD_ONE="$trainer_one_password" \
+  HTTP_TEST_PASSWORD_TWO="$trainer_two_password" RESET_TEST_MAILBOX="$runtime_dir/reset-mailbox.jsonl" \
+  PGHOST="$socket_dir" PGPORT="$pg_port" PGUSER="$operator_role" PGDATABASE="$database_name" \
+    python3 "$script_dir/trainer-password-reset-http-test.py"
   echo "PASS: HTTP password integration completed"
 
   exit 0

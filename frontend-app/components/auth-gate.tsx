@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { login, logout, verifySession, type TrainerSession } from "../lib/auth/client-auth";
 import { TrainerRegistration } from "./trainer-registration";
@@ -200,6 +201,7 @@ export function AuthGate({ children }: { children: (logoutAction: () => void, is
           {errors.form && <p className="auth-form-error" role="alert">{errors.form}</p>}
           <button type="submit" disabled={isSubmitting}>{isSubmitting ? "Входим…" : "Войти"}</button>
         </form>
+        <Link href="/reset-password" className="mt-4 inline-block text-sm underline">Забыли пароль?</Link>
         <button type="button" className="mt-4 w-full min-h-11 rounded-xl border border-zinc-200 px-4 text-sm"
           onClick={() => { setVerificationToken(null); setRegisterMode(true); }}>
           Создать аккаунт тренера

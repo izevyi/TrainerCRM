@@ -130,7 +130,14 @@ export function ServerWorkouts({ onAuthenticationFailure, appointmentTarget }: P
     setDirty(false); setMessage(null);
   }
   function update(change: (current: Draft) => Draft) { setDraft((current) => current ? change(current) : current); setDirty(true); setMessage(null); }
-  function addExercise() { update((current) => ({ ...current, exercises: [...current.exercises, { key: nextKey.current++, name: "Новое упражнение", sets: [{ key: nextKey.current++, weight: "0", reps: "0" }] }] })); }
+  function addExercise() {
+    const exercise: DraftExercise = {
+      key: nextKey.current++,
+      name: "",
+      sets: [{ key: nextKey.current++, weight: "0", reps: "0" }],
+    };
+    update((current) => ({ ...current, exercises: [...current.exercises, exercise] }));
+  }
   function removeExercise(key: number) { update((current) => ({ ...current, exercises: current.exercises.filter((exercise) => exercise.key !== key) })); }
   function updateExercise(key: number, change: (exercise: DraftExercise) => DraftExercise) { update((current) => ({ ...current, exercises: current.exercises.map((exercise) => exercise.key === key ? change(exercise) : exercise) })); }
 
@@ -185,7 +192,19 @@ export function ServerWorkouts({ onAuthenticationFailure, appointmentTarget }: P
       {draft.appointmentId && <p className="mt-3 rounded-xl bg-violet-50 p-3 text-sm text-violet-900">Тренировка связана с записью в календаре.</p>}
       <label className="mt-3 flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={draft.completed} disabled={saving} onChange={(event) => update((current) => ({ ...current, completed: event.target.checked }))} />Тренировка завершена</label>
       <div className="mt-4 flex items-center justify-between"><h3 className="font-semibold">Упражнения</h3><button type="button" disabled={saving || draft.exercises.length >= 50} onClick={addExercise} className="min-h-11 rounded-xl border border-zinc-200 px-3 text-sm font-medium">Добавить упражнение</button></div>
-      <div className="mt-3 space-y-3">{draft.exercises.map((exercise, exerciseIndex) => <fieldset key={exercise.key} className="rounded-2xl border border-zinc-200 p-3"><legend className="sr-only">Упражнение {exerciseIndex + 1}</legend><div className="flex gap-2"><label className="min-w-0 flex-1"><span className="sr-only">Название упражнения {exerciseIndex + 1}</span><input value={exercise.name} maxLength={120} disabled={saving} onChange={(event) => updateExercise(exercise.key, (current) => ({ ...current, name: event.target.value }))} className="min-h-11 w-full rounded-xl border border-zinc-200 px-3 font-medium" /></label><button type="button" disabled={saving} aria-label={`Удалить упражнение ${exercise.name}`} onClick={() => removeExercise(exercise.key)} className="min-h-11 rounded-xl px-3 text-sm text-red-700">Удалить</button></div>
+      <div className="mt-3 space-y-3">{draft.exercises.map((exercise, exerciseIndex) => <fieldset key={exercise.key} className="rounded-2xl border border-zinc-200 p-3"><legend className="sr-only">Упражнение {exerciseIndex + 1}</legend>
+      <div className="flex gap-2">
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">Название упражнения {exerciseIndex + 1}</span>
+          <input value={exercise.name} placeholder="Новое упражнение" autoFocus={!exercise.name}
+            required maxLength={120} disabled={saving}
+            onChange={(event) => updateExercise(exercise.key, (current) => ({ ...current, name: event.target.value }))}
+            className="min-h-11 w-full rounded-xl border border-zinc-200 px-3 font-medium" />
+        </label>
+        <button type="button" disabled={saving} aria-label={`Удалить упражнение ${exercise.name || exerciseIndex + 1}`}
+          onClick={() => removeExercise(exercise.key)}
+          className="min-h-11 rounded-xl px-3 text-sm text-red-700">Удалить</button>
+      </div>
       <div className="mt-3 space-y-2">{exercise.sets.map((set, setIndex) => <div key={set.key} className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
         <WorkoutNumberStepper id={`set-${set.key}-weight`} label={`Вес, кг · подход ${setIndex + 1}`} field="weight"
           value={set.weight} disabled={saving} error={numberErrors[`${set.key}-weight`]}
